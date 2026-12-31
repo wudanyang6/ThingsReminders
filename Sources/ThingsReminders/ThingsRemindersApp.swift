@@ -162,6 +162,11 @@ private struct AppCommands: Commands {
                 }
             }
 
+            Button("按周导出 Markdown…") {
+                activeState?.isWeeklyExportPresented = true
+            }
+            .disabled(!canRunGlobalShortcuts || activeState?.isLoading == true)
+
             Button("新建窗口") {
                 openWindow(id: "main", value: WindowOpenRequest(destination: activeState?.selectedDestination ?? .smart(.today)))
             }

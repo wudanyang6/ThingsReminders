@@ -241,7 +241,10 @@ struct StandaloneProjectsTests {
         #expect(proj?.title == "工作/版本发布 2")
         #expect(proj?.colorHex == "#34A853")
         let tasks = state.projectTasks(for: proj!.id, includeCompleted: true)
-        #expect(tasks.contains(where: { $0.title == "项目备注" && $0.url == url && $0.notesBody == "发布说明参考链接" }))
+        let hasProjectNote = tasks.contains { task in
+            task.title == "项目备注" && task.url == url && task.notesBody == "发布说明参考链接"
+        }
+        #expect(hasProjectNote)
         #expect(tasks.contains(where: { $0.title == "跑测试" && $0.isCompleted }))
         #expect(tasks.contains(where: { $0.title == "打标签" && !$0.isCompleted }))
 

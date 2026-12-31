@@ -354,6 +354,13 @@ struct TaskListView: View {
             }
 
             if case .smart(.logbook) = state.selectedDestination, let page = logbookPage {
+                Button {
+                    state.isWeeklyExportPresented = true
+                } label: {
+                    Label("导出", systemImage: "square.and.arrow.up")
+                }
+                .disabled(state.isLoading)
+                .help("按周导出 Markdown，包含未翻页的任务")
                 if page.totalCount > 0 {
                     Text(page.hasMore ? "已加载 \(page.displayedCount) / 共 \(page.totalCount) 项" : "共 \(page.totalCount) 项")
                         .font(.system(size: 11.5, weight: .medium).monospacedDigit())

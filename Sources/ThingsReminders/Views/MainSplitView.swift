@@ -49,6 +49,9 @@ struct MainSplitView: View {
                 }
             }
         )
+        .sheet(isPresented: $state.isWeeklyExportPresented) {
+            WeeklyExportSheet(state: state)
+        }
         .sheet(isPresented: $state.isQuickEntryPresented) {
             QuickEntrySheet(state: state)
         }
