@@ -79,6 +79,7 @@ struct SidebarView: View {
                     smartRow(.anytime, selectedDestination: selectedDestination)
                     smartRow(.someday, selectedDestination: selectedDestination)
                     smartRow(.calendar, selectedDestination: selectedDestination)
+                    smartRow(.matrix, selectedDestination: selectedDestination)
 
                     Color.clear.frame(height: 12)
 
@@ -287,7 +288,7 @@ struct SidebarView: View {
         let count = state.sidebarBadgeCount(for: smart)
         let overdue = smart == .today ? state.overdueCountForToday() : 0
         let isDropTarget = dropTargetedSmartList == smart
-        let acceptsDrop = (smart != .calendar)
+        let acceptsDrop = (smart != .calendar && smart != .matrix)
 
         return Button {
             state.selectedDestination = .smart(smart)

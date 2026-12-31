@@ -44,6 +44,7 @@ struct TaskRowView: View {
     var onDragStart: (() -> Void)? = nil
     var onPopoverStateChange: ((Bool) -> Void)? = nil
 
+    @State private var recognizesDate: Bool
     @State private var draft: ReminderItem
     @State private var showWhenPopover = false
     @State private var showTagsPopover = false
@@ -73,6 +74,7 @@ struct TaskRowView: View {
         showListName: Bool,
         isSelected: Bool,
         isExpanded: Bool,
+        isNewEntry: Bool,
         isDimmed: Bool,
         allLists: [ReminderList],
         knownTags: [String],
@@ -149,6 +151,7 @@ struct TaskRowView: View {
         self.onRequestAddSubtask = onRequestAddSubtask
         self.onDragStart = onDragStart
         self.onPopoverStateChange = onPopoverStateChange
+        _recognizesDate = State(initialValue: isNewEntry)
         _draft = State(initialValue: item)
         _showChecklistSection = State(initialValue: isExpanded && !item.checklist.isEmpty)
         _showSubtasksSection = State(initialValue: isExpanded && !subtasks.isEmpty)
@@ -175,6 +178,7 @@ struct TaskRowView: View {
         }
         .onChange(of: isExpanded) { oldValue, newValue in
             if newValue {
+                recognizesDate = false
                 hasCommittedOnCollapse = false
                 draft = item
                 urlDraftText = item.url?.absoluteString ?? ""
@@ -596,6 +600,15 @@ struct TaskRowView: View {
 
     // MARK: - Expanded Inline Card
 
+    private var recognizedDate: TaskDateRecognition? {
+        guard recognizesDate else { return nil }
+        return TaskDateRecognition.parse(draft.title, contextDay: item.dueDate)
+    }
+
+    private var scheduledDraft: ReminderItem {
+        recognizedDate?.applying(to: draft) ?? draft
+    }
+
     private var expandedCard: some View {
         let expandedList = allLists.first(where: { $0.id == draft.listID }) ?? parentList
         let suppressTitleAutoFocus = openedForChecklist
@@ -871,14 +884,24 @@ struct TaskRowView: View {
             }
 
             // Active metadata chips
-            if hasMetadataChips {
+            if hasMetadataChips || recognizedDate != nil {
                 FlowChipsView(spacing: 6) {
-                    if let badge = TaskDateFormatter.badgeText(for: draft) {
+                    if let match = recognizedDate {
+                        metadataChip(
+                            icon: "calendar",
+                            text: "识别到 " + match.dueDate.formatted(date: .abbreviated, time: match.hasTime ? .shortened : .omitted),
+                            tint: ThingsTheme.accentBlue
+                        ) {
+                            recognizesDate = false
+                        }
+                        .help("取消自动排期并保留标题原文")
+                    } else if let badge = TaskDateFormatter.badgeText(for: draft) {
                         metadataChip(
                             icon: badge.isEvening ? "moon.fill" : (draft.isSomeday ? "archivebox.fill" : "calendar"),
                             text: badge.text,
                             tint: badgeColor(isOverdue: badge.isOverdue, isEvening: badge.isEvening)
                         ) {
+                            recognizesDate = false
                             draft.dueDate = nil
                             draft.hasDueTime = false
                             draft.startDate = nil
@@ -983,7 +1006,8 @@ struct TaskRowView: View {
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $showWhenPopover, arrowEdge: .bottom) {
-                    WhenPopoverView(item: draft) { due, hasTime, deadline, isEvening, isSomeday, rule in
+                    WhenPopoverView(item: scheduledDraft) { due, hasTime, deadline, isEvening, isSomeday, rule in
+                        recognizesDate = false
                         draft.dueDate = due
                         draft.hasDueTime = due == nil ? false : hasTime
                         draft.startDate = nil
@@ -1359,7 +1383,7 @@ struct TaskRowView: View {
         if showURLEditor {
             applyURLDraft(closeIfValid: false)
         }
-        onCollapseAndSave(draft)
+        onCollapseAndSave(scheduledDraft)
     }
 
     private func commitDraftIfNeeded() {
@@ -1372,7 +1396,7 @@ struct TaskRowView: View {
         }
         if draft != item {
             hasCommittedOnCollapse = true
-            onCollapseAndSave(draft)
+            onCollapseAndSave(scheduledDraft)
         }
     }
 }

@@ -43,6 +43,7 @@ struct QuickEntrySheet: View {
     private let hotkeyHint: String?
     private let onDismiss: (() -> Void)?
 
+    @State private var recognizesDate = true
     @State private var title = ""
     @State private var notes = ""
     @State private var tagsInput = ""
@@ -60,6 +61,7 @@ struct QuickEntrySheet: View {
     init(
         state: AppState,
         defaultToInbox: Bool = false,
+        initialPriority: TaskPriority = .none,
         hotkeyHint: String? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
@@ -105,6 +107,10 @@ struct QuickEntrySheet: View {
             }
         }
 
+        _priority = State(initialValue: initialPriority)
+        if !defaultToInbox, state.selectedDestination == .smart(.matrix), let tag = state.selectedTagFilter {
+            _tagsInput = State(initialValue: tag)
+        }
         _selectedTarget = State(initialValue: initialTarget)
         _includeDate = State(initialValue: initialIncludeDate)
         _dueDate = State(initialValue: initialDueDate)
@@ -117,7 +123,29 @@ struct QuickEntrySheet: View {
         _timeValue = State(initialValue: cal.date(from: timeComps) ?? initialDueDate)
     }
 
+    private var recognizedDate: TaskDateRecognition? {
+        guard recognizesDate else { return nil }
+        return TaskDateRecognition.parse(title, contextDay: includeDate ? dueDate : nil)
+    }
+
+    // Display the inferred schedule without mutating the user's defaults.
+    // The first manual edit takes ownership of the whole visible schedule.
+    private func scheduleField<Value>(_ field: Binding<Value>, inferred: Value?) -> Binding<Value> {
+        Binding(get: { inferred ?? field.wrappedValue }, set: { value in
+            if let match = recognizedDate {
+                includeDate = true
+                dueDate = match.dueDate
+                includeTime = match.hasTime
+                timeValue = match.dueDate
+                isSomeday = false
+            }
+            recognizesDate = false
+            field.wrappedValue = value
+        })
+    }
+
     var body: some View {
+        let match = recognizedDate
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: "plus.circle.fill")
@@ -207,23 +235,23 @@ struct QuickEntrySheet: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
-                    Toggle("设定日期", isOn: $includeDate)
+                    Toggle("设定日期", isOn: scheduleField($includeDate, inferred: match == nil ? nil : true))
                         .toggleStyle(.checkbox)
                         .font(.system(size: 12.5))
-                    if includeDate {
-                        DatePicker("", selection: $dueDate, displayedComponents: [.date])
+                    if includeDate || match != nil {
+                        DatePicker("", selection: scheduleField($dueDate, inferred: match?.dueDate), displayedComponents: [.date])
                             .labelsHidden()
                             .controlSize(.small)
-                        Toggle("时间", isOn: $includeTime)
+                        Toggle("时间", isOn: scheduleField($includeTime, inferred: match?.hasTime))
                             .toggleStyle(.checkbox)
                             .font(.system(size: 12.5))
-                        if includeTime {
-                            DatePicker("", selection: $timeValue, displayedComponents: [.hourAndMinute])
+                        if match?.hasTime ?? includeTime {
+                            DatePicker("", selection: scheduleField($timeValue, inferred: match?.dueDate), displayedComponents: [.hourAndMinute])
                                 .labelsHidden()
                                 .controlSize(.small)
                         }
                     } else {
-                        Toggle("某天", isOn: $isSomeday)
+                        Toggle("某天", isOn: scheduleField($isSomeday, inferred: nil))
                             .toggleStyle(.checkbox)
                             .font(.system(size: 12.5))
                     }
@@ -278,6 +306,12 @@ struct QuickEntrySheet: View {
             Divider().padding(.top, 2)
 
             HStack {
+                if match != nil {
+                    Button("取消日期识别") { recognizesDate = false }
+                        .buttonStyle(.link)
+                        .font(.system(size: 12))
+                        .help("保留原始标题和原来的日期设置")
+                }
                 Spacer()
                 Button("取消") { closeSheet() }
                     .keyboardShortcut(.cancelAction)
@@ -299,12 +333,13 @@ struct QuickEntrySheet: View {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedTitle.isEmpty else { return }
 
+        let match = recognizedDate
         let parsedNotes = NotesCodec.parse(notes)
         let extraTags = tagsInput
             .components(separatedBy: CharacterSet(charactersIn: " ,，;；"))
             .filter { !$0.isEmpty }
         var tagCandidates = parsedNotes.tags + extraTags
-        if isSomeday && !includeDate {
+        if match == nil && isSomeday && !includeDate {
             tagCandidates.append("某天")
         }
         let mergedTags = NotesCodec.normalizeTags(tagCandidates)
@@ -335,16 +370,16 @@ struct QuickEntrySheet: View {
         }
 
         let draft = ReminderDraft(
-            title: trimmedTitle,
+            title: match?.title ?? trimmedTitle,
             listID: resolvedListID,
             notesBody: parsedNotes.body,
             checklist: parsedNotes.checklist,
             tags: mergedTags,
-            dueDate: finalDue,
-            hasDueTime: includeDate && includeTime,
+            dueDate: match?.dueDate ?? finalDue,
+            hasDueTime: match?.hasTime ?? (includeDate && includeTime),
             deadlineDate: finalDeadline,
             priority: priority,
-            recurrenceRule: (includeDate && !isSomeday) ? recurrencePreset.rule : nil
+            recurrenceRule: (match != nil || (includeDate && !isSomeday)) ? recurrencePreset.rule : nil
         )
 
         let capturedState = state

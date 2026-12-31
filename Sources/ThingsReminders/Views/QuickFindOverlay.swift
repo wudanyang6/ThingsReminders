@@ -6,11 +6,12 @@ struct QuickFindOverlay: View {
     @Bindable var state: AppState
     @Environment(\.openWindow) private var openWindow
     @State private var query = ""
+    @State private var filter = QuickFindFilter()
     @State private var highlightedIndex = 0
     @State private var keyboardScrollToken = UUID()
 
     var body: some View {
-        let results = state.quickFindResults(query: query)
+        let results = state.quickFindResults(query: query, filter: filter)
 
         ZStack {
             Color.black.opacity(0.24)
@@ -27,7 +28,7 @@ struct QuickFindOverlay: View {
 
                     IMEAwareTextField(
                         text: $query,
-                        placeholder: "快速查找列表、标签或待办事项…",
+                        placeholder: filter.isActive ? "在筛选结果中搜索…" : "快速查找列表、标签或待办事项…",
                         font: .systemFont(ofSize: 15),
                         autoFocus: true,
                         selectAllOnFocus: false,
@@ -68,6 +69,9 @@ struct QuickFindOverlay: View {
 
                 Divider().background(ThingsTheme.hairline)
 
+                filterBar
+                Divider().background(ThingsTheme.hairline)
+
                 if results.isEmpty {
                     Text("没有找到匹配的结果")
                         .font(.system(size: 13))
@@ -77,7 +81,7 @@ struct QuickFindOverlay: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            VStack(spacing: 2) {
+                            LazyVStack(spacing: 2) {
                                 ForEach(Array(results.enumerated()), id: \.element.id) { index, match in
                                     matchRow(match, isHighlighted: index == highlightedIndex)
                                         .id(match.id)
@@ -108,6 +112,9 @@ struct QuickFindOverlay: View {
                                 proxy.scrollTo(results[highlightedIndex].id, anchor: .center)
                             }
                         }
+                        .onChange(of: filter) { _, _ in
+                            if let first = results.first { proxy.scrollTo(first.id, anchor: .top) }
+                        }
                         .onChange(of: query) { _, _ in
                             highlightedIndex = 0
                             if let first = results.first {
@@ -124,6 +131,11 @@ struct QuickFindOverlay: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                     Spacer()
+                    if filter.isActive {
+                        Text("\(results.count) 项活跃待办")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
@@ -141,6 +153,7 @@ struct QuickFindOverlay: View {
             .padding(.top, 90)
             .frame(maxHeight: .infinity, alignment: .top)
         }
+        .onChange(of: filter) { _, _ in highlightedIndex = 0 }
         .onAppear {
             if !state.quickFindInitialQuery.isEmpty {
                 query = state.quickFindInitialQuery
@@ -151,6 +164,40 @@ struct QuickFindOverlay: View {
         .onExitCommand {
             state.isQuickFindPresented = false
         }
+    }
+
+    private var filterBar: some View {
+        HStack(spacing: 8) {
+            Picker("日期", selection: $filter.schedule) {
+                ForEach(QuickFindFilter.Schedule.allCases, id: \.self) { option in
+                    Text(option.rawValue).tag(option)
+                }
+            }
+            .frame(width: 100)
+            .help("按排期筛选。未来七天从明天开始计算")
+            Picker("优先级", selection: $filter.priority) {
+                Text("全部优先级").tag(nil as TaskPriority?)
+                ForEach(TaskPriority.allCases) { priority in
+                    Text(priority == .none ? "无优先级" : "\(priority.displayName)优先级").tag(Optional(priority))
+                }
+            }
+            .frame(width: 110)
+            Picker("标签", selection: $filter.tag) {
+                Text("全部标签").tag(nil as String?)
+                ForEach(state.allKnownTags, id: \.self) { tag in
+                    Text("#\(tag)").tag(Optional(tag))
+                }
+            }
+            .frame(maxWidth: 145)
+            Spacer(minLength: 0)
+            Button("重置") { filter = QuickFindFilter() }
+                .buttonStyle(.link)
+                .disabled(!filter.isActive)
+        }
+        .labelsHidden()
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 
     @ViewBuilder
@@ -237,6 +284,16 @@ struct QuickFindOverlay: View {
                     }
                 }
                 Spacer()
+                if filter.isActive {
+                    Text(item.priority.symbolText)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    if let badge = TaskDateFormatter.badgeText(for: item) {
+                        Text(badge.text)
+                            .font(.system(size: 11))
+                            .foregroundStyle(badge.isOverdue ? ThingsTheme.overdueRed : .secondary)
+                    }
+                }
             }
         }
         .padding(.horizontal, 10)

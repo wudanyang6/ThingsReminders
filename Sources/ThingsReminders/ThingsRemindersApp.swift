@@ -446,6 +446,13 @@ private struct AppCommands: Commands {
             .keyboardShortcut("7", modifiers: .command)
             .disabled(!canRunGlobalShortcuts)
 
+            Button("四象限") {
+                guard canRunGlobalShortcuts else { return }
+                activeState?.selectedDestination = .smart(.matrix)
+            }
+            .keyboardShortcut("8", modifiers: .command)
+            .disabled(!canRunGlobalShortcuts)
+
             Divider()
 
             Button("快速查找…") {

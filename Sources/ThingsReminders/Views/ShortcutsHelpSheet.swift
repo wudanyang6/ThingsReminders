@@ -75,6 +75,7 @@ struct ShortcutsHelpSheet: View {
             ShortcutItem(action: "跳转导航", keys: "⇧⌘ O"),
             ShortcutItem(action: "收件箱 ~ 日志簿", keys: "⌘ 1 ~ ⌘ 6"),
             ShortcutItem(action: "日历视图", keys: "⌘ 7"),
+            ShortcutItem(action: "四象限", keys: "⌘ 8"),
             ShortcutItem(action: "日历前一天 / 后一天", keys: "← / →"),
             ShortcutItem(action: "日历上个月 / 下个月", keys: "⇧ ← / ⇧ →"),
             ShortcutItem(action: "显示所在列表", keys: "⌘ L"),

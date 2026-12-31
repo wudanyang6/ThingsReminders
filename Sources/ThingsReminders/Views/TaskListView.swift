@@ -22,6 +22,7 @@ struct TaskListView: View {
         case project(String, [ReminderItem])
         case logbook(LogbookPage)
         case calendar
+        case matrix([MatrixSection])
 
         var tags: [String] {
             var tagSet: Set<String> = []
@@ -42,6 +43,8 @@ struct TaskListView: View {
                 for section in sections {
                     collect(section.items)
                 }
+            case .matrix(let sections):
+                for section in sections { collect(section.visibleItems) }
             case .logbook, .calendar:
                 return []
             }
@@ -70,6 +73,8 @@ struct TaskListView: View {
             return .project(listID, state.projectTasks(for: listID, includeCompleted: state.showCompletedInUserList))
         case .smart(.logbook):
             return .logbook(state.logbookPage(limit: state.logbookDisplayLimit, applySelectedTagFilter: true, now: now, calendar: calendar))
+        case .smart(.matrix):
+            return .matrix(state.matrixSections(applyFilter: false))
         case .smart(.calendar):
             return .calendar
         }
@@ -96,7 +101,7 @@ struct TaskListView: View {
             VStack(spacing: 0) {
                 headerView(logbookPage: logbookPage)
 
-                if !tags.isEmpty {
+                if !tags.isEmpty || state.selectedTagFilter != nil {
                     TagFilterBar(tags: tags, selectedTag: $state.selectedTagFilter)
                         .padding(.bottom, 6)
                 }
@@ -124,6 +129,10 @@ struct TaskListView: View {
                 if state.selectedDestination == .smart(.calendar) {
                     CalendarPageView(state: state) { entry in
                         AnyView(taskEntryRow(entry, showListName: true, context: rowContext))
+                    }
+                } else if case .matrix(let sections) = resolved {
+                    PriorityMatrixView(state: state, sections: state.selectedTagFilter == nil ? sections : state.matrixSections()) { entry in
+                        taskEntryRow(entry, showListName: true, context: rowContext)
                     }
                 } else if state.selectedDestination == .smart(.logbook) {
                     ScrollView {
@@ -689,7 +698,7 @@ struct TaskListView: View {
                 .filter { !$0.items.isEmpty }
             sectionedTaskList(sections, showListName: true, icon: SmartList.upcoming.systemImage, emptyMessage: SmartList.upcoming.emptyMessage, color: Color(hex: SmartList.upcoming.accentColorHex), context: context)
 
-        case .calendar:
+        case .calendar, .matrix:
             EmptyView()
 
         case .anytime(let rawSections):
@@ -1329,6 +1338,7 @@ struct TaskListView: View {
             showListName: showListName && !isUnfiled,
             isSelected: itemIsSelected,
             isExpanded: isExpanded,
+            isNewEntry: state.newEntryID == item.id,
             isDimmed: hasExpandedOther,
             allLists: context.activeCategorizedLists,
             knownTags: context.allKnownTags,

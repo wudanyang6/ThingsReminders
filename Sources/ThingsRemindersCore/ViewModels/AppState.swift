@@ -245,8 +245,10 @@ public final class AppState {
         }
     }
     public var selectedReminderIDs: Set<String> = []
+    public private(set) var newEntryID: String?
     public var expandedReminderID: String? {
         didSet {
+            if newEntryID != expandedReminderID { newEntryID = nil }
             if oldValue != nil && oldValue != expandedReminderID && hasPendingRefresh {
                 hasPendingRefresh = false
                 scheduleDebouncedRefresh()
@@ -1260,11 +1262,12 @@ public final class AppState {
             return nil
         }
 
-        let draft = ReminderDraft(
+        var draft = ReminderDraft(
             title: cleanTitle,
             listID: parent.listID,
             parentReminderID: parent.stableLinkID
         )
+        draft.recognizeSchedule()
         do {
             let created = try await store.createReminder(draft)
             reminders.append(created)
@@ -2063,6 +2066,7 @@ public final class AppState {
             let created = try await store.createReminder(draft)
             reminders.insert(created, at: 0)
             selectedReminderID = created.id
+            newEntryID = created.id
             expandedReminderID = created.id
             errorMessage = nil
         } catch {
@@ -2280,7 +2284,7 @@ public final class AppState {
             }
             return moved > 0
 
-        case .calendar:
+        case .calendar, .matrix:
             return false
         }
     }
@@ -2914,7 +2918,7 @@ public final class AppState {
 
     public func sidebarBadgeCount(for smartList: SmartList, now: Date = Date(), calendar: Calendar = .current) -> Int {
         switch smartList {
-        case .calendar, .logbook:
+        case .calendar, .matrix, .logbook:
             return 0
         case .inbox, .today, .upcoming, .anytime, .someday:
             guard let snapshot = sidebarCountsForCurrentDay(now: now, calendar: calendar) else {
@@ -2926,8 +2930,40 @@ public final class AppState {
             case .upcoming: return snapshot.upcoming
             case .anytime: return snapshot.anytime
             case .someday: return snapshot.someday
-            case .calendar, .logbook: return 0
+            case .calendar, .matrix, .logbook: return 0
             }
+        }
+    }
+
+    // Each reminder belongs to exactly one quadrant, including subtasks with
+    // priorities different from their parent. History is collapsed per window.
+    public var expandedMatrixHistory: Set<TaskPriority> = []
+
+    public func matrixSections(applyFilter: Bool = true) -> [MatrixSection] {
+        let inactive = inactiveListIDs
+        var open: [TaskPriority: [ReminderItem]] = [:]
+        var history: [TaskPriority: [ReminderItem]] = [:]
+        var counts: [TaskPriority: Int] = [:]
+        for item in reminders where !inactive.contains(item.listID) && !item.isSomeday {
+            guard !applyFilter || matchesTagFilter(item) else { continue }
+            if item.isCompleted || item.isCanceled {
+                counts[item.priority, default: 0] += 1
+                if expandedMatrixHistory.contains(item.priority) {
+                    history[item.priority, default: []].append(item)
+                }
+            } else {
+                open[item.priority, default: []].append(item)
+            }
+        }
+        return MatrixSection.order.map { priority in
+            MatrixSection(
+                priority: priority,
+                open: (open[priority] ?? []).sorted(by: Self.defaultSort),
+                history: (history[priority] ?? []).sorted {
+                    ($0.completionDate ?? .distantPast) > ($1.completionDate ?? .distantPast)
+                },
+                historyCount: counts[priority, default: 0]
+            )
         }
     }
 
@@ -2941,6 +2977,8 @@ public final class AppState {
             return todayDaytimeReminders(now: now, calendar: calendar) + todayEveningReminders(now: now, calendar: calendar)
         case .smart(.upcoming):
             return upcomingSections(now: now, calendar: calendar).flatMap(\.items)
+        case .smart(.matrix):
+            return matrixSections(applyFilter: false).flatMap(\.visibleItems)
         case .smart(.calendar):
             return reminders(onDay: calendarSelectedDate, includeCompleted: showCompletedInUserList, calendar: calendar)
         case .smart(.anytime):
@@ -3035,6 +3073,8 @@ public final class AppState {
         case .smart(.someday):
             let items = somedayReminders().filter(matchesTagFilter)
             return displayEntries(for: items, includeCompletedChildren: false).map(\.id)
+        case .smart(.matrix):
+            return matrixSections().flatMap(\.visibleItems).map(\.id)
         case .smart(.calendar):
             let items = reminders(onDay: calendarSelectedDate, includeCompleted: showCompletedInUserList, calendar: calendar).filter(matchesTagFilter)
             return displayEntries(for: items, includeCompletedChildren: showCompletedInUserList).map(\.id)
@@ -3085,9 +3125,25 @@ public final class AppState {
 
     // MARK: - Quick Find
 
-    public func quickFindResults(query: String) -> [QuickFindMatch] {
+    public func quickFindResults(
+        query: String,
+        filter: QuickFindFilter = QuickFindFilter(),
+        now: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [QuickFindMatch] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var matches: [QuickFindMatch] = []
+
+        if filter.isActive {
+            let matchesFilter = filter.predicate(now: now, calendar: calendar)
+            let inactive = inactiveListIDs
+            return openReminders.filter { item in
+                !inactive.contains(item.listID) && matchesFilter(item)
+                    && (trimmed.isEmpty || matchesSearch(item, query: trimmed))
+            }
+            .sorted(by: Self.defaultSort)
+            .map(reminderMatch)
+        }
 
         // 1. Smart lists & User lists
         for smart in SmartList.allCases {
@@ -3196,12 +3252,7 @@ public final class AppState {
                 .map { $0 }
         } else {
             matchingReminders = reminders
-                .filter { item in
-                    item.title.lowercased().contains(trimmed)
-                        || item.notesBody.lowercased().contains(trimmed)
-                        || item.checklist.contains(where: { $0.title.lowercased().contains(trimmed) })
-                        || item.displayTags.contains(where: { $0.lowercased().contains(trimmed) })
-                }
+                .filter { matchesSearch($0, query: trimmed) }
                 .sorted { lhs, rhs in
                     if lhs.isCompleted != rhs.isCompleted {
                         return !lhs.isCompleted
@@ -3217,19 +3268,24 @@ public final class AppState {
                 .map { $0 }
         }
 
-        for item in matchingReminders {
-            let parentList = list(for: item.listID)
-            let label = parentList?.qualifiedDisplayTitle ?? "提醒事项"
-            matches.append(
-                .reminder(
-                    item,
-                    listTitle: label,
-                    listColorHex: parentList?.colorHex ?? "#509CFF"
-                )
-            )
-        }
-
+        matches.append(contentsOf: matchingReminders.map(reminderMatch))
         return matches
+    }
+
+    private func matchesSearch(_ item: ReminderItem, query: String) -> Bool {
+        item.title.lowercased().contains(query)
+            || item.notesBody.lowercased().contains(query)
+            || item.checklist.contains(where: { $0.title.lowercased().contains(query) })
+            || item.displayTags.contains(where: { $0.lowercased().contains(query) })
+    }
+
+    private func reminderMatch(_ item: ReminderItem) -> QuickFindMatch {
+        let parentList = list(for: item.listID)
+        return .reminder(
+            item,
+            listTitle: parentList?.qualifiedDisplayTitle ?? "提醒事项",
+            listColorHex: parentList?.colorHex ?? "#509CFF"
+        )
     }
 
     public func activateQuickFindMatch(_ match: QuickFindMatch) {
@@ -3242,6 +3298,7 @@ public final class AppState {
             selectedTagFilter = tag
         case .reminder(let item, _, _):
             let dest = destinationForReminder(item)
+            selectedTagFilter = nil
             preserveSelectionOnNextNavigation = true
             selectedDestination = dest
             if dest == .smart(.logbook),
@@ -3282,6 +3339,7 @@ public final class AppState {
     public var activeSelectedIDs: [String] {
         let ordered = visibleOrderedItemIDs()
         let inView = ordered.filter { selectedReminderIDs.contains($0) }
+        if selectedDestination == .smart(.matrix) { return inView }
         if !inView.isEmpty {
             return inView
         }
@@ -3652,22 +3710,43 @@ public final class AppState {
     }
 
     public func setPriorityOnSelected(_ priority: TaskPriority) async {
-        let targets = activeSelectedIDs
-        guard !targets.isEmpty else { return }
+        await setPriority(priority, on: activeSelectedIDs)
+    }
+
+    @discardableResult
+    public func handleDrop(_ payload: DragPayload, ontoQuadrant priority: TaskPriority) async -> Bool {
+        guard authState == .fullAccess, case .tasks(let ids) = payload else { return false }
+        let inactive = inactiveListIDs
+        let targets = ids.filter { id in
+            guard let item = reminder(for: id), !item.isCompleted, !item.isCanceled,
+                  !item.isSomeday, !inactive.contains(item.listID) else { return false }
+            return list(for: item.listID)?.allowsContentModifications == true
+        }
+        return await setPriority(priority, on: targets)
+    }
+
+    @discardableResult
+    private func setPriority(_ priority: TaskPriority, on targets: [String]) async -> Bool {
+        var seen = Set<String>()
+        var failure: String?
         var snapshots: [UndoSnapshot] = []
-        for id in targets {
-            guard var item = reminder(for: id) else { continue }
+        for id in targets where seen.insert(id).inserted {
+            guard var item = reminder(for: id), item.priority != priority else { continue }
             let previous = item
             item.priority = priority
             if await saveItemResult(item) {
                 snapshots.append(UndoSnapshot(previous: previous, after: reminder(for: id) ?? item))
+            } else {
+                failure = errorMessage
             }
         }
+        if let failure { errorMessage = failure }
         if !snapshots.isEmpty {
             let msg = priority == .none ? "已清除优先级" : "已设为「\(priority.displayName)」优先级"
             recordUndo(description: msg, snapshots: snapshots)
             showToast(UndoToast(message: msg, canUndo: true))
         }
+        return !snapshots.isEmpty
     }
 
     public func toggleCompleteSelected() async {
@@ -4964,7 +5043,7 @@ public final class AppState {
         case .smart(.calendar):
             await rescheduleTasks(ids: targets, toDay: calendarSelectedDate, calendar: calendar)
 
-        case .smart(.logbook):
+        case .smart(.matrix), .smart(.logbook):
             return
         }
         copiedReminderIDs = []
@@ -5001,7 +5080,7 @@ public final class AppState {
             targetListID = await ensureDirectList(forArea: areaName)?.id
         case .project(let listID):
             targetListID = listID
-        case .smart(.inbox):
+        case .smart(.inbox), .smart(.matrix):
             break
         }
         if let filter = selectedTagFilter, !tags.contains(where: { $0.caseInsensitiveCompare(filter) == .orderedSame }) {
@@ -5013,7 +5092,8 @@ public final class AppState {
             let cleaned = line.replacingOccurrences(of: #"^[-*•]\s*(\[[ xX]\]\s*)?"#, with: "", options: .regularExpression)
             let title = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { continue }
-            let draft = ReminderDraft(title: title, listID: targetListID, tags: tags, dueDate: dueDate)
+            var draft = ReminderDraft(title: title, listID: targetListID, tags: tags, dueDate: dueDate)
+            draft.recognizeSchedule(now: now, calendar: calendar)
             do {
                 let created = try await store.createReminder(draft)
                 reminders.insert(created, at: 0)
@@ -5047,6 +5127,9 @@ public final class AppState {
         var tags: [String] = []
 
         switch selectedDestination {
+        case .smart(.matrix):
+            isQuickEntryPresented = true
+            return
         case .smart(.inbox):
             break
         case .smart(.today):
@@ -5083,6 +5166,7 @@ public final class AppState {
             let created = try await store.createReminder(draft)
             reminders.insert(created, at: 0)
             selectedReminderID = created.id
+            newEntryID = created.id
             expandedReminderID = created.id
             errorMessage = nil
         } catch {
